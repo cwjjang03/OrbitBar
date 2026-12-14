@@ -9,9 +9,10 @@ mod paint;
 mod probe;
 mod shell;
 mod store;
-mod transition;
 mod tray;
 mod ui;
+#[cfg(test)]
+mod window_checks;
 use std::path::PathBuf;
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()

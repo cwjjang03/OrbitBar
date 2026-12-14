@@ -5,7 +5,6 @@ use crate::{
     net, now,
     paint::*,
     shell, store, sys,
-    transition::{Activation, Animator},
     tray::{self, Action},
     ui::{Act, Frame, Model, Panel},
     wide,
@@ -38,8 +37,8 @@ pub struct App {
     fonts: Fonts,
     top: Surface,
     dock: Surface,
-    animator: Animator,
-    origins: HashMap<String, R>,
+    taskbars: native::TaskbarWatch,
+    switching: Option<dock::Switch>,
     pop: Surface,
     tip: Surface,
     tip_at: i64,
@@ -114,8 +113,8 @@ impl App {
             m,
             top,
             dock,
-            animator: Animator::default(),
-            origins: HashMap::new(),
+            taskbars: native::TaskbarWatch::default(),
+            switching: None,
             pop,
             tip: Surface::new("OrbitBar · 도움말", native::Glass::None)?,
             tip_at: 0,
@@ -390,31 +389,18 @@ impl App {
         store::save(self.dir.join("order.json"), &self.m.order)
     }
     unsafe fn launch(&mut self, g: &dock::Group, files: &[String]) -> Result<()> {
-        let origin = self.origins.get(&g.pin.key).copied();
-        let previous = self.previous;
-        self.animator.expect(g, origin, previous);
-        if let Err(e) = dock::launch(&g.pin, files) {
-            self.animator.cancel();
-            return Err(e);
-        }
+        self.switching = None;
+        dock::launch(&g.pin, files)?;
         self.bounce = Some((g.pin.key.clone(), now()));
         self.refresh_at = 0;
         Ok(())
     }
-    unsafe fn select_window(
-        &mut self,
-        w: &dock::Window,
-        origin: Option<R>,
-        close: bool,
-        toggle: bool,
-    ) -> Result<()> {
-        let front = GetForegroundWindow();
-        // The cached fullscreen flag only describes the primary monitor.
-        let external = self.other(front).then_some(front);
-        let full = self.m.full || external.is_some_and(|h| dock::is_fullscreen(h));
-        let activation = Activation::for_selection(full, self.m.start, external, self.previous);
-        let result = self.animator.raise(w, origin, close, toggle, activation);
+    unsafe fn select_window(&mut self, w: &dock::Window, close: bool, toggle: bool) -> Result<()> {
+        self.switching = None;
+        let result = dock::window(w, close, toggle).map(|pending| self.switching = pending);
         self.dismiss(false);
+        self.hover_at = now();
+        self.tip.show(false);
         self.refresh_at = 0;
         result
     }
@@ -442,7 +428,7 @@ impl App {
                 .unwrap_or(&g.windows[0])
         };
         self.last_selected.insert(key.into(), w.id);
-        self.select_window(w, self.origins.get(key).copied(), false, !cycle)
+        self.select_window(w, false, !cycle)
     }
     fn scroll(&mut self, amount: i32) {
         let n = match self.m.panel {
@@ -590,13 +576,7 @@ impl App {
                 if let Some(k) = &self.m.selected {
                     self.last_selected.insert(k.clone(), id);
                 }
-                let origin = self
-                    .m
-                    .selected
-                    .as_ref()
-                    .and_then(|k| self.origins.get(k))
-                    .copied();
-                self.select_window(&w, origin, close || msg == WM_MBUTTONUP, false)?;
+                self.select_window(&w, close || msg == WM_MBUTTONUP, false)?;
             }
             Act::Run | Act::Restart | Act::Terminate | Act::Pin => {
                 let g = self.m.group().cloned().context("앱이 닫혔습니다")?;
@@ -649,14 +629,10 @@ impl App {
                     .get(i)
                     .cloned()
                     .context("목록이 변경되었습니다")?;
-                let group = self.m.group().cloned();
+                self.switching = None;
                 self.dismiss(false);
                 j.open()?;
-                if let Some(g) = group {
-                    self.animator
-                        .expect(&g, self.origins.get(&g.pin.key).copied(), self.previous);
-                    self.refresh_at = 0;
-                }
+                self.refresh_at = 0;
             }
             Act::Exit => {
                 if dock::confirm("OrbitBar를 종료하고 Windows 작업표시줄을 복원할까요?")
@@ -781,7 +757,7 @@ impl App {
                 }
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
-                self.animator.cancel();
+                self.switching = None;
                 self.reserve = true;
                 self.dirty = true;
                 self.refresh_at = 0;
@@ -904,7 +880,7 @@ impl App {
     unsafe fn update(&mut self, t: i64, pos: (i32, i32)) -> Result<()> {
         let front = GetForegroundWindow();
         if self.other(front) {
-            if self.animator.waiting() && self.previous != front {
+            if self.previous != front {
                 self.refresh_at = 0;
             }
             self.previous = front
@@ -931,7 +907,6 @@ impl App {
         self.receive(t);
         if t >= self.refresh_at && self.drag.is_none() {
             self.m.refresh(&self.dir, self.screen);
-            self.animator.observe(&self.m.groups);
             self.refresh_at = t + 450;
             self.m.offset = self
                 .m
@@ -1060,7 +1035,7 @@ impl App {
             }
         }
         if self.drag.is_none()
-            && !self.animator.playing()
+            && self.switching.is_none()
             && self.m.keyboard.is_none()
             && matches!(self.m.panel, Panel::None | Panel::Preview)
             && !self.hover.is_empty()
@@ -1075,7 +1050,7 @@ impl App {
                     .find(|g| g.pin.key == self.hover && !g.windows.is_empty())
                 {
                     if dragging && g.windows.len() == 1 {
-                        let _ = dock::window(&g.windows[0], false, false);
+                        self.switching = dock::window(&g.windows[0], false, false)?;
                         self.hover_at = t + 1500
                     } else {
                         self.open(Panel::Preview, pos.0, Some(self.hover.clone()));
@@ -1260,11 +1235,6 @@ impl App {
                     .as_ref()
                     .map(|(k, t)| (k.as_str(), ((now() - t) as f32 / 500.).clamp(0., 1.))),
             );
-            self.origins = std::mem::take(&mut f.dock_icons);
-            for b in self.origins.values_mut() {
-                b.x += d.x;
-                b.y += d.y;
-            }
             self.dock.draw(f, d.x, d.y, opacity)?;
             if self.m.keyboard.is_some() && self.m.panel == Panel::None && self.focused_at == 0 {
                 self.dock.focus();
@@ -1327,7 +1297,7 @@ impl App {
         };
         store::save(
             self.dir.join("status.json"),
-            &serde_json::json!({"pid":std::process::id(),"at":now(),"top":self.top.visible,"topHeight":top_height,"workTop":info.rcWork.top,"workBottom":info.rcWork.bottom,"screenBottom":self.screen.bottom,"dock":self.dock.visible,"dockWidth":self.dock_rect().w,"dockTransparency":self.m.dock_settings.transparency,"full":self.m.full,"start":self.m.start,"keyboard":self.m.keyboard.is_some(),"hotkey":self.hotkey,"taskbarHidden":self.m.dock_settings.hide_taskbar,"taskbarsVisible":native::taskbars().into_iter().filter(|&h|IsWindowVisible(h)!=0).count(),"panel":format!("{:?}",self.m.panel),"thumbnails":self.pop.thumb_count(),"tray":self.m.tray.len(),"pins":self.m.pins.len(),"apps":self.m.groups.len(),"icons":self.m.icons.len(),"sensors":s.map(|s|s.values.map(|v|v.is_some())),"audio":!self.m.audio.name.is_empty(),"network":n.status(now()).0,"pingTarget":net::TARGET,"pingMs":n.latency(now()),"networkHistory":n.events.len(),"probes":n.probes,"precise":n.precise(now()),"historyRevision":n.revision,"samples":self.m.data.samples.len(),"calendarConnected":self.m.agenda.count>0,"jumpItems":self.m.jumps.len()}),
+            &serde_json::json!({"pid":std::process::id(),"at":now(),"top":self.top.visible,"topHeight":top_height,"workTop":info.rcWork.top,"workBottom":info.rcWork.bottom,"screenBottom":self.screen.bottom,"dock":self.dock.visible,"dockWidth":self.dock_rect().w,"dockTransparency":self.m.dock_settings.transparency,"full":self.m.full,"start":self.m.start,"keyboard":self.m.keyboard.is_some(),"hotkey":self.hotkey,"taskbarHidden":self.m.dock_settings.hide_taskbar,"taskbarWatcher":self.taskbars.watching(),"taskbarsVisible":native::taskbars().into_iter().filter(|&h|IsWindowVisible(h)!=0).count(),"panel":format!("{:?}",self.m.panel),"thumbnails":self.pop.thumb_count(),"tray":self.m.tray.len(),"pins":self.m.pins.len(),"apps":self.m.groups.len(),"icons":self.m.icons.len(),"sensors":s.map(|s|s.values.map(|v|v.is_some())),"audio":!self.m.audio.name.is_empty(),"network":n.status(now()).0,"pingTarget":net::TARGET,"pingMs":n.latency(now()),"networkHistory":n.events.len(),"probes":n.probes,"precise":n.precise(now()),"historyRevision":n.revision,"samples":self.m.data.samples.len(),"calendarConnected":self.m.agenda.count>0,"jumpItems":self.m.jumps.len()}),
         )
     }
     unsafe fn run(&mut self, bar: &mut native::Appbar) -> Result<()> {
@@ -1336,9 +1306,8 @@ impl App {
         let mut explorer = GetShellWindow();
         let mut recover = 0;
         loop {
-            let ms = if self.animator.playing() {
-                6
-            } else if self.animator.waiting()
+            let ms = if self.switching.is_some()
+                || self.m.start
                 || self.alpha > 0. && self.alpha < 1.
                 || self.drag.is_some()
                 || self.bounce.is_some()
@@ -1394,11 +1363,12 @@ impl App {
                 }
                 self.dirty = true;
             }
-            if self.animator.playing() {
-                self.animator.tick();
-                self.hover_at = t;
-                self.tip_at = t + 520;
-                self.tip.show(false);
+            if self.m.dock_settings.hide_taskbar {
+                self.taskbars.enforce();
+            }
+            if self.switching.as_mut().is_some_and(|switch| !switch.tick()) {
+                self.switching = None;
+                self.refresh_at = 0;
             }
             let p = native::cursor();
             if let Err(e) = self.update(t, p) {
@@ -1409,7 +1379,8 @@ impl App {
             }
             if t >= self.shell_at {
                 self.shell_at = t + 1000;
-                native::taskbar(&self.dir, self.m.dock_settings.hide_taskbar)?;
+                self.taskbars
+                    .sync(&self.dir, self.m.dock_settings.hide_taskbar)?;
                 if !tray_started {
                     (self.tray_tx, self.trays) = tray::start();
                     tray_started = true;
@@ -1435,6 +1406,7 @@ impl Drop for App {
                 UnregisterHotKey(self.top.h, 1);
             }
             DeregisterShellHookWindow(self.top.h);
+            self.taskbars.stop();
             let _ = native::taskbar(&self.dir, false);
         }
     }

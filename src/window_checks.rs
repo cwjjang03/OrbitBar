@@ -1,93 +1,30 @@
-use super::*;
-use crate::native;
-use windows_sys::Win32::UI::HiDpi::*;
+use crate::{
+    dock, native,
+    paint::{r, R},
+    wide,
+};
+use std::{
+    ptr::{null, null_mut},
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    UI::{HiDpi::*, Input::KeyboardAndMouse::GetActiveWindow, WindowsAndMessaging::*},
+};
 
-#[test]
-fn selection_timing() {
-    use Activation::{DuringAnimation, OnClick};
-    let front = 1usize as HWND;
-    let previous = 2usize as HWND;
-    let timing = |full, start, external| Activation::for_selection(full, start, external, previous);
-    assert_eq!(timing(false, false, Some(front)), DuringAnimation);
-    assert_eq!(
-        timing(true, false, Some(front)),
-        OnClick { background: front }
-    );
-    for full in [true, false] {
-        assert_eq!(
-            timing(full, false, None),
-            OnClick {
-                background: previous
-            }
-        );
-        assert_eq!(
-            timing(full, true, Some(front)),
-            OnClick {
-                background: null_mut()
-            }
-        );
-    }
-}
-
-#[test]
-fn origin_and_aspect_ratio() {
-    for icon in [r(673, 1322, 73, 73), r(1880, 1325, 55, 55)] {
-        for end in [
-            r(32, 55, 1082, 742),
-            r(-1500, 125, 586, 860),
-            r(0, 1440, 1920, 1080),
-        ] {
-            let first = frame(icon, end, 0.);
-            assert_eq!(first.center(), icon.center());
-            assert_eq!(first.y + first.h / 2, icon.y + icon.h / 2);
-            assert!(first.w <= icon.w && first.h <= icon.h);
-            let mut prev = first;
-            for i in 1..=60 {
-                let b = frame(icon, end, i as f32 / 60.);
-                assert!(b.w >= prev.w && b.h >= prev.h);
-                assert!((b.w * end.h - b.h * end.w).abs() <= end.w + end.h);
-                prev = b;
-            }
-            assert_eq!(prev, end);
+struct Host(HWND);
+impl Drop for Host {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.0);
         }
     }
 }
 
-#[test]
-fn restore_positions() {
-    let m = MONITORINFO {
-        rcMonitor: RECT {
-            left: -1920,
-            top: 0,
-            right: 0,
-            bottom: 1080,
-        },
-        rcWork: RECT {
-            left: -1920,
-            top: 35,
-            right: 0,
-            bottom: 1080,
-        },
-        ..Default::default()
-    };
-    let mut p = WINDOWPLACEMENT {
-        rcNormalPosition: RECT {
-            left: -1820,
-            top: 100,
-            right: -820,
-            bottom: 660,
-        },
-        ..Default::default()
-    };
-    assert_eq!(
-        restore_rect(&p, &m, SIZE::default()),
-        r(-1820, 135, 1000, 560)
-    );
-    p.flags = WPF_RESTORETOMAXIMIZED;
-    assert_eq!(
-        restore_rect(&p, &m, SIZE { cx: 1936, cy: 1061 }),
-        r(-1928, 27, 1936, 1061)
-    );
+unsafe fn current(h: HWND) -> Option<R> {
+    let mut b = RECT::default();
+    (GetWindowRect(h, &mut b) != 0).then(|| r(b.left, b.top, b.right - b.left, b.bottom - b.top))
 }
 
 fn pump(ms: u64) {
@@ -99,17 +36,12 @@ fn pump(ms: u64) {
     }
 }
 
-unsafe fn fixture(title: &str, b: R, white: bool) -> Host {
-    let style = if white {
-        WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
-    } else {
-        WS_EX_APPWINDOW
-    };
+unsafe fn fixture(title: &str, b: R) -> Host {
     let h = CreateWindowExW(
-        style,
+        WS_EX_APPWINDOW,
         wide("STATIC").as_ptr(),
         wide(title).as_ptr(),
-        WS_POPUP | if white { 6 } else { 4 },
+        WS_POPUP | 4,
         b.x,
         b.y,
         b.w,
@@ -126,126 +58,6 @@ unsafe fn fixture(title: &str, b: R, white: bool) -> Host {
 }
 
 #[test]
-#[ignore = "Briefly restores a controlled second-process test window"]
-fn restore_fixture() {
-    unsafe {
-        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let title = format!("OrbitBar-Source-{}", std::process::id());
-        let area = r(428, 460, 580, 370);
-        let target = r(474, 484, 380, 216);
-        let icon = r(924, 750, 55, 55);
-        if let Ok(label) = std::env::var("ORBIT_TEST_SOURCE") {
-            let src = fixture(&label, target, false);
-            pump(100);
-            ShowWindow(src.0, SW_SHOWMINNOACTIVE);
-            let until = Instant::now() + Duration::from_secs(6);
-            while Instant::now() < until && IsWindow(src.0) != 0 {
-                native::pump(10);
-            }
-            return;
-        }
-        let previous = GetForegroundWindow();
-        let bg = fixture("OrbitBar background", area, true);
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["restore_fixture", "--ignored"])
-            .env("ORBIT_TEST_SOURCE", &title)
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        pump(490);
-        let h = FindWindowW(null(), wide(&title).as_ptr());
-        assert!(!h.is_null() && IsIconic(h) != 0 && dock::pid(h) == child.id());
-        let w = dock::Window {
-            id: h as isize,
-            pid: child.id(),
-            path: dock::path(child.id()),
-            ..Default::default()
-        };
-        println!(
-            "motion={} dest={:?}",
-            enabled(),
-            destination(h, SIZE::default())
-        );
-        let mut animation = Animator::default();
-        animation
-            .raise(&w, Some(icon), false, false, Activation::DuringAnimation)
-            .unwrap();
-        assert!(animation.playing());
-        let start = Instant::now();
-        let mut samples = vec![];
-        let mut times = [16, 104, 181, 270, 405].into_iter().peekable();
-        while animation.playing() && start.elapsed().as_millis() < 800 {
-            animation.tick();
-            pump(6);
-            if times
-                .peek()
-                .is_some_and(|&t| start.elapsed().as_millis() >= t)
-            {
-                DwmFlush();
-                let image = native::glass_tests::capture(area.x, area.y, area.w, area.h);
-                let mut left = area.w;
-                let mut right = 0;
-                for (i, p) in image.pixels().iter().enumerate() {
-                    let x = i as i32 % area.w;
-                    if p.red() < 220 {
-                        left = left.min(x);
-                        right = right.max(x)
-                    }
-                }
-                println!(
-                    "{} ms: left={} width={} minimized={}",
-                    start.elapsed().as_millis(),
-                    left,
-                    right - left + 1,
-                    IsIconic(h)
-                );
-                samples.push((times.next().unwrap(), right - left + 1, image));
-            }
-        }
-        let final_pos = current(h);
-        let restored = IsIconic(h) == 0;
-        // A foreground launch supplies an already-visible source. Exercise both
-        // the group-matching guard and ordering of the two DWM surfaces.
-        let mut group = dock::Group::default();
-        group.pin.key = "fixture".into();
-        animation.expect(&group, Some(icon), bg.0);
-        group.windows.push(dock::Window { active: true, ..w });
-        group.pin.key = "unrelated".into();
-        animation.observe(std::slice::from_ref(&group));
-        assert!(!animation.playing() && animation.waiting());
-        group.pin.key = "fixture".into();
-        animation.observe(&[group]);
-        let flight = animation.flight.as_ref().unwrap();
-        assert!(flight.render(0.5, 255));
-        pump(55);
-        DwmFlush();
-        let half = frame(icon, target, 0.5);
-        let dc = GetDC(null_mut());
-        let center = GetPixel(dc, half.center(), half.y + half.h / 2);
-        let corner = GetPixel(dc, target.x + 15, target.y + 15);
-        ReleaseDC(null_mut(), dc);
-        println!("new window {center:X} surrounding={corner:X}");
-        animation.cancel();
-        drop(bg);
-        if GetForegroundWindow() == h {
-            SetForegroundWindow(previous);
-        }
-        PostMessageW(h, WM_CLOSE, 0, 0);
-        child.wait().unwrap();
-        assert!(restored && !animation.playing());
-        assert_ne!(center, corner);
-        assert_eq!(final_pos, Some(target));
-        std::fs::create_dir_all("review").unwrap();
-        for (t, _, image) in &samples {
-            image.save_png(format!("review/restore-{t}.png")).unwrap();
-        }
-        assert!(samples.len() >= 4);
-        assert!(samples[0].1 >= 30 && samples[0].1 < samples[1].1 && samples[1].1 < samples[2].1);
-        assert!((samples[3].1 - target.w).abs() < 5);
-    }
-}
-
-#[test]
 #[ignore = "Reveals the installed Dock and selects the temporary test window"]
 fn installed_restore() {
     unsafe {
@@ -256,7 +68,7 @@ fn installed_restore() {
         let target = r(screen.right / 2 - 145, screen.bottom - 396, 372, 206);
         let name = format!("OrbitBar test {}", std::process::id());
         if let Ok(label) = std::env::var("ORBIT_DOCK_SOURCE") {
-            let src = fixture(&label, target, false);
+            let src = fixture(&label, target);
             pump(90);
             ShowWindow(src.0, SW_SHOWMINNOACTIVE);
             let until = Instant::now() + Duration::from_secs(5);
@@ -336,34 +148,9 @@ fn installed_restore() {
             let coords = (((pt.1 - b.y) as isize) << 16) | (pt.0 - b.x) as isize;
             PostMessageW(bar, WM_LBUTTONDOWN, 1, coords);
             PostMessageW(bar, WM_LBUTTONUP, 0, coords);
-            let start = Instant::now();
-            let mut visible_at = None;
-            let mut restored_at = None;
-            let mut area = None;
-            let mut focus = false;
-            while start.elapsed().as_millis() < 670 {
-                let overlay = FindWindowW(wide("OrbitBar.Transition.1").as_ptr(), null());
-                if !overlay.is_null()
-                    && IsWindowVisible(overlay) != 0
-                    && dock::pid(overlay) == dock::pid(bar)
-                {
-                    visible_at.get_or_insert(start.elapsed());
-                    area = current(overlay);
-                }
-                if IsIconic(h) == 0 {
-                    restored_at.get_or_insert(start.elapsed());
-                }
-                focus |= GetForegroundWindow() == h;
-                pump(6);
-            }
-            println!("overlay={area:?}, first={visible_at:?}, restored={restored_at:?}, focus={focus}, window={:?}",current(h));
-            ensure!(
-                area.is_some_and(|a| a.hit(pt))
-                    && visible_at.is_some()
-                    && restored_at > visible_at
-                    && current(h) == Some(target)
-            );
-            ensure!(FindWindowW(wide("OrbitBar.Transition.1").as_ptr(), null()).is_null());
+            pump(600);
+            ensure!(IsIconic(h) == 0 && current(h) == Some(target));
+            ensure!(GetForegroundWindow() == h);
             Ok(())
         })();
         if native::cursor() == expected {
@@ -516,4 +303,134 @@ fn installed_fullscreen_switch() {
         child.wait().unwrap();
         result.unwrap();
     }
+}
+
+// Test on a private desktop with no switch-desktop permission. The user's
+// foreground app, keyboard, mouse and Explorer taskbar are not test fixtures.
+#[test]
+#[ignore = "Requires a Windows session with permission to create a test desktop"]
+fn private_desktop() {
+    use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
+    unsafe fn run() {
+        let old = GetThreadDesktop(GetCurrentThreadId());
+        let desktop = CreateDesktopW(
+            wide(&format!("OrbitBarTest-{}", std::process::id())).as_ptr(),
+            null(),
+            null(),
+            0,
+            DESKTOP_CREATEWINDOW
+                | DESKTOP_READOBJECTS
+                | DESKTOP_WRITEOBJECTS
+                | DESKTOP_ENUMERATE
+                | DESKTOP_HOOKCONTROL,
+            null(),
+        );
+        assert!(
+            !desktop.is_null(),
+            "CreateDesktopW error {}",
+            GetLastError()
+        );
+        assert_ne!(SetThreadDesktop(desktop), 0);
+        assert_eq!(GetThreadDesktop(GetCurrentThreadId()), desktop);
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        {
+            let (s, _) = native::monitor();
+            let bounds = r(s.left, s.top, s.right - s.left, s.bottom - s.top);
+            let target = fixture("Test target", r(80, 90, 480, 280));
+            let w = dock::Window {
+                id: target.0 as isize,
+                pid: std::process::id(),
+                path: dock::path(std::process::id()),
+                ..Default::default()
+            };
+            for (topmost, minimized) in [(false, true), (true, true), (false, false), (true, false)]
+            {
+                ShowWindow(
+                    target.0,
+                    if minimized {
+                        SW_SHOWMINNOACTIVE
+                    } else {
+                        SW_SHOWNOACTIVATE
+                    },
+                );
+                let cover = fixture("Test fullscreen", bounds);
+                SetWindowPos(
+                    cover.0,
+                    if topmost { HWND_TOPMOST } else { HWND_TOP },
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE,
+                );
+                pump(60);
+                assert_eq!(IsIconic(target.0) != 0, minimized);
+                assert_eq!(dock::covering_window(target.0), Some(cover.0));
+                let mut switching = dock::window(&w, false, false).unwrap();
+                for _ in 0..55 {
+                    pump(10);
+                    if switching.as_mut().is_some_and(|s| !s.tick()) {
+                        switching = None;
+                    }
+                }
+                let active = GetActiveWindow() == target.0;
+                println!("topmost={topmost}, initially minimized={minimized}, active={active}");
+                assert_eq!(IsIconic(target.0), 0);
+                assert_ne!(IsIconic(cover.0), 0);
+                assert!(active);
+            }
+            let normal = fixture("Test normal", r(10, 50, 720, 540));
+            assert!(dock::covering_window(target.0).is_none());
+            dock::window(&w, false, false).unwrap();
+            pump(80);
+            assert_eq!(IsIconic(normal.0), 0);
+
+            let mut watcher = native::TaskbarWatch::default();
+            watcher.listen(std::process::id());
+            assert!(watcher.watching());
+            for class in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+                let class = wide(class);
+                let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null());
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(DefWindowProcW),
+                    hInstance: instance,
+                    lpszClassName: class.as_ptr(),
+                    ..Default::default()
+                };
+                assert_ne!(RegisterClassW(&wc), 0);
+                let bar = Host(CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    class.as_ptr(),
+                    null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    640,
+                    48,
+                    null_mut(),
+                    null_mut(),
+                    instance,
+                    null(),
+                ));
+                assert!(!bar.0.is_null());
+                for _ in 0..3 {
+                    ShowWindow(bar.0, SW_SHOWNOACTIVATE);
+                    pump(80);
+                    assert_eq!(IsWindowVisible(bar.0), 0);
+                    assert_ne!(IsWindowVisible(normal.0), 0);
+                }
+                watcher.stop();
+                ShowWindow(bar.0, SW_SHOWNOACTIVATE);
+                pump(80);
+                assert_ne!(IsWindowVisible(bar.0), 0);
+                drop(bar);
+                UnregisterClassW(class.as_ptr(), instance);
+                watcher.listen(std::process::id());
+            }
+            watcher.stop();
+        }
+        assert_ne!(SetThreadDesktop(old), 0);
+        assert_ne!(CloseDesktop(desktop), 0);
+    }
+    std::thread::spawn(|| unsafe { run() }).join().unwrap();
 }

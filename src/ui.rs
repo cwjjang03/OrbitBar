@@ -63,7 +63,6 @@ pub struct Frame<'a> {
     pub hits: Vec<(R, Act)>,
     pub mouse: (i32, i32),
     pub thumbs: Vec<(isize, R)>,
-    pub dock_icons: HashMap<String, R>,
     light_menu: bool,
 }
 impl<'a> Frame<'a> {
@@ -73,7 +72,6 @@ impl<'a> Frame<'a> {
             hits: vec![],
             mouse,
             thumbs: vec![],
-            dock_icons: HashMap::new(),
             light_menu: false,
         }
     }
@@ -474,8 +472,6 @@ impl Model {
                 .map_or(0, |(_, t)| (10. * (t * std::f32::consts::PI).sin()) as i32);
             let sz = 44 + delta;
             let b = r(mid - sz / 2, 63 - sz - lift - delta / 7, sz, sz);
-            f.dock_icons
-                .insert(g.pin.key.clone(), b.physical(f.c.scale));
             if let Some(icon) = self.icons.get(&g.pin.key) {
                 if let Some(shadow) = self.shadows.get(&g.pin.key) {
                     let mut area = b.inset(-((sz * 12 + 32) / 64));

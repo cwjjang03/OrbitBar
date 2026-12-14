@@ -22,11 +22,11 @@ cargo build --release --locked
 - 상단바의 네트워크 아이콘이나 전송 속도를 누르면 현재 핑, 시작 이후 실패율 및 최근 기록을 볼 수 있습니다. 이전 대상의 기록은 기존 보관 정책에 따라 파일에 유지하고, 화면에는 Cloudflare 응답 실패와 감시 중단 기록만 표시합니다.
 - 날짜를 누르면 2026·2027년 국내 공휴일을 볼 수 있습니다. iCloud를 연결하면 월별 일정도 표시됩니다. 방향키, Home·End, Page Up·Down, 오늘, 새로고침, Esc를 지원합니다. 다른 해의 공휴일이나 새 임시공휴일은 별도 데이터 갱신이 필요합니다.
 - 주 화면 아래 중앙 24물리 픽셀로 포인터를 옮기면 Dock이 열립니다. 클릭은 열기·최소화·복원, Ctrl+클릭은 여러 창 순환, Shift+클릭 또는 가운데 클릭은 새로 실행합니다. 마우스를 올려 창별 미리보기와 닫기, 드래그로 정렬, 파일 놓기로 앱 열기를 이용합니다.
-- Dock에서 최소화된 창을 복원하거나 뒤에 있는 창을 선택하면 해당 아이콘에서 원래 창 위치까지 약 0.26초 동안 펼쳐집니다. 아이콘의 확대 상태와 모니터 배율을 반영합니다. 창 미리보기와 키보드 선택에도 동일하게 적용됩니다. 앱 창은 원래 크기를 유지하고 Windows 합성기(DWM)의 실시간 미리보기만 확대합니다.
-- 새로 실행한 앱은 8초 안에 같은 앱의 새 창이 전면에 나타날 때 효과를 적용합니다. Windows 애니메이션을 껐거나 미리보기를 사용할 수 없으면 기본 동작을 사용합니다. 다른 앱으로 전환하면 진행 중인 효과가 취소됩니다. 이미 선택된 창의 최소화는 기존 동작을 유지합니다.
+- Dock 아이콘과 창 미리보기를 선택하면 Windows의 기본 창 전환과 복원 동작을 사용합니다. 다른 앱이 같은 모니터를 전체화면으로 덮고 있으면 그 창을 최소화한 뒤 대상 창으로 전환합니다. 전환 도중 새 입력이 들어오거나 다른 앱을 선택하면 포커스 재시도를 중단합니다.
 - Dock의 앱을 우클릭하면 새로 실행·다시 실행·종료·고정·창 목록·점프 목록이 표시됩니다. Windows와 각 앱에서 제공하는 항목만 나옵니다. 빈 공간을 우클릭하면 앱 추가, Windows 작업표시줄 설정, 배경 투명도 조절을 할 수 있습니다. 배경 투명도는 −와 +로 20~90% 사이에서 5%p씩 바뀝니다. 변경값은 즉시 적용되고 다음 로그인에도 유지됩니다.
 - Ctrl+Alt+D로 Dock에 포커스를 옮기고 좌우 방향키나 Tab, Home·End로 이동합니다. Enter·Space로 선택하고 Shift+F10 또는 메뉴 키로 우클릭 메뉴를 엽니다. Esc로 복귀합니다.
-- 주 화면 전체를 덮는 창이 앞에 있으면 두 바가 숨겨집니다. 시작 메뉴를 열거나 Ctrl+Alt+D로 Dock을 불러올 수 있습니다. 전체화면에서 다른 앱 아이콘이나 창 미리보기를 클릭하면 선택한 창으로 먼저 전환합니다. Dock이 숨겨지거나 애니메이션이 중단돼도 전환 요청이 유지됩니다.
+- 주 화면에 전체화면 앱이 떠 있을 때는 두 바가 숨겨집니다. 시작 메뉴를 열거나 Ctrl+Alt+D로 Dock을 불러올 수 있습니다.
+- Dock의 빈 공간을 우클릭해서 Windows 작업 표시줄 숨김을 켜면 시작 메뉴를 열어도 기본 작업 표시줄은 숨겨집니다. Explorer가 주 화면이나 보조 화면의 작업 표시줄을 다시 표시하는 이벤트를 감지해 처리합니다. OrbitBar를 종료하거나 숨김을 끄면 이전 설정을 복원합니다.
 
 ## Zebar에서 전환하기
 
@@ -66,14 +66,19 @@ cargo fmt --check
 cargo clippy --locked --release --all-targets -- -D warnings
 cargo test --locked --release
 cargo test --locked --release dock_icon_preview -- --ignored --nocapture
-cargo test --locked --release transition::tests -- --ignored --nocapture --test-threads=1
+cargo test --locked --release window_checks::private_desktop -- --ignored --nocapture
+cargo test --locked --release window_checks::installed_ -- --ignored --nocapture --test-threads=1
 cargo test --locked --release glass_tests -- --ignored --nocapture --test-threads=1
 .\test-fullscreen.ps1
 .\test-windows.ps1 -TopOnly -Snapshots
 .\test-windows.ps1 -Pointer -Snapshots
 ```
 
-`dock_icon_preview`는 로컬 고정 앱을 기본 크기와 확대 상태로 그려 `review/icons-normal.png`와 `review/icons-zoom.png`로 저장합니다. 창과 화면을 검사하는 테스트는 대화형 Windows 세션에서 실행합니다. 창 전환 검사는 Windows 애니메이션이 켜진 상태에서 임시 창을 열어 크기 변화를 측정합니다. 설치본 검사에서는 포인터를 옮겨 해당 창의 미리보기를 확인한 뒤 Dock에 클릭 메시지를 보냅니다. `installed_fullscreen_switch`는 투명한 전체화면 시험 창을 띄우고 Ctrl+Alt+D로 Dock을 호출합니다. 별도 프로세스의 최소화된 시험 창을 선택한 뒤 복원 여부와 포커스, 전체화면 창에 가려지는지를 검사합니다. 합성 검사는 시험 창과 설치된 Dock을 각각 검사합니다. 실행 중인 Dock을 포인터로 잠시 표시하고, 밝고 어두운 시험 배경의 줄무늬가 얼마나 보이는지 비교합니다. 결과는 `review/glass.png`와 `review/live-glass.png`로 저장합니다. 일반 실행 중에는 화면을 캡처하지 않습니다. 전체화면 검사는 투명한 테두리 없는 창으로 두 바의 숨김과 복귀를 확인합니다. 마우스 검사는 실제 포인터를 잠시 옮기고 단축키를 보낸 뒤 포인터를 원래 위치로 복원합니다. `-TopOnly -Snapshots`는 상단바만 캡처합니다. `-All`을 추가로 지정하면 달력을 열어 iCloud 응답을 기다리고 네트워크 기록을 읽음 처리합니다.
+`dock_icon_preview`는 로컬 고정 앱을 기본 크기와 확대 상태로 그려 `review/icons-normal.png`와 `review/icons-zoom.png`로 저장합니다. `private_desktop`은 사용자의 화면을 전환하지 않고 별도 Windows 데스크톱에서 창 복원과 작업 표시줄 모의 창의 표시 이벤트를 검사합니다.
+
+설치본 검사는 실제 포인터와 포커스를 사용합니다. `installed_restore`는 시험 창의 미리보기를 확인하고 Dock 아이콘을 선택합니다. `installed_fullscreen_switch`는 투명한 전체화면 시험 창을 열고 Ctrl+Alt+D로 Dock을 호출한 뒤 별도 프로세스의 최소화된 시험 창을 선택합니다.
+
+합성 검사는 시험 창과 설치된 Dock을 각각 검사합니다. 실행 중인 Dock을 포인터로 잠시 표시하고, 밝고 어두운 시험 배경의 줄무늬가 얼마나 보이는지 비교합니다. 결과는 `review/glass.png`와 `review/live-glass.png`로 저장합니다. 일반 실행 중에는 화면을 캡처하지 않습니다. 전체화면 검사는 투명한 테두리 없는 창으로 두 바의 숨김과 복귀를 확인합니다. 마우스 검사는 실제 포인터를 잠시 옮기고 단축키를 보낸 뒤 포인터를 원래 위치로 복원합니다. `-TopOnly -Snapshots`는 상단바만 캡처합니다. `-All`을 추가로 지정하면 달력을 열어 iCloud 응답을 기다리고 네트워크 기록을 읽음 처리합니다.
 
 ## 라이선스
 

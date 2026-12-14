@@ -19,6 +19,7 @@ use windows_sys::Win32::{
     Graphics::{Dwm::*, Gdi::*},
     System::{LibraryLoader::GetModuleHandleW, Threading::*},
     UI::{
+        Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
         HiDpi::*,
         Input::{Ime::*, KeyboardAndMouse::*},
         Shell::*,
@@ -434,30 +435,127 @@ pub fn monitor() -> (RECT, f32) {
         (m.rcMonitor, x.max(96) as f32 / 96.)
     }
 }
-pub fn taskbars() -> Vec<HWND> {
+fn taskbar_class(h: HWND) -> bool {
     unsafe {
-        dock::windows()
-            .into_iter()
-            .filter(|&h| {
-                matches!(
-                    dock::class(h).as_str(),
-                    "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-                ) && dock::path(dock::pid(h)).eq_ignore_ascii_case(&format!(
-                    "{}\\explorer.exe",
-                    std::env::var("SystemRoot").unwrap()
-                ))
-            })
-            .collect()
+        matches!(
+            dock::class(h).as_str(),
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        )
     }
 }
+
+pub fn taskbars() -> Vec<HWND> {
+    let explorer = format!("{}\\explorer.exe", std::env::var("SystemRoot").unwrap());
+    dock::windows()
+        .into_iter()
+        .filter(|&h| unsafe {
+            taskbar_class(h) && dock::path(dock::pid(h)).eq_ignore_ascii_case(&explorer)
+        })
+        .collect()
+}
+
+// Out-of-context hooks are delivered on the registering UI thread. Ignore
+// queued callbacks once the user enables the Windows taskbar or OrbitBar exits.
+thread_local! {
+    static BAR_HOOK: std::cell::Cell<HWINEVENTHOOK> = const { std::cell::Cell::new(null_mut()) };
+}
+
+unsafe extern "system" fn shown(
+    hook: HWINEVENTHOOK,
+    event: u32,
+    h: HWND,
+    object: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    if event == EVENT_OBJECT_SHOW
+        && object == OBJID_WINDOW
+        && child == 0
+        && !hook.is_null()
+        && BAR_HOOK.get() == hook
+        && taskbar_class(h)
+    {
+        ShowWindowAsync(h, SW_HIDE);
+    }
+}
+
+#[derive(Default)]
+pub struct TaskbarWatch {
+    explorer: u32,
+    bars: Vec<HWND>,
+}
+
+impl TaskbarWatch {
+    pub fn watching(&self) -> bool {
+        !BAR_HOOK.get().is_null()
+    }
+
+    pub unsafe fn stop(&mut self) {
+        let hook = BAR_HOOK.replace(null_mut());
+        if !hook.is_null() {
+            UnhookWinEvent(hook);
+        }
+        self.explorer = 0;
+        self.bars.clear();
+    }
+
+    pub unsafe fn sync(&mut self, dir: &Path, hide: bool) -> Result<()> {
+        if !hide {
+            self.stop();
+            return taskbar(dir, false);
+        }
+        let bars = taskbars();
+        let explorer = bars
+            .iter()
+            .copied()
+            .find(|&h| dock::class(h) == "Shell_TrayWnd")
+            .map_or(0, |h| dock::pid(h));
+        self.listen(explorer);
+        self.bars = bars;
+        apply_taskbar(dir, true, &self.bars)
+    }
+
+    pub(crate) unsafe fn listen(&mut self, explorer: u32) {
+        if self.explorer != explorer {
+            self.stop();
+            self.explorer = explorer;
+        }
+        if explorer != 0 && !self.watching() {
+            BAR_HOOK.set(SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                null_mut(),
+                Some(shown),
+                explorer,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            ));
+        }
+    }
+
+    // IsWindowVisible is cheap for cached handles. This covers a missed show
+    // event or an unavailable hook without enumerating the desktop each frame.
+    pub unsafe fn enforce(&self) {
+        for &h in &self.bars {
+            if IsWindowVisible(h) != 0 && taskbar_class(h) && dock::pid(h) == self.explorer {
+                ShowWindowAsync(h, SW_HIDE);
+            }
+        }
+    }
+}
+
 pub unsafe fn taskbar(dir: &Path, hide: bool) -> Result<()> {
-    let file = dir.join("taskbar-restore.json");
-    if !hide && !file.exists() {
+    if !hide && !dir.join("taskbar-restore.json").exists() {
         return Ok(());
     }
-    let bars = taskbars();
+    apply_taskbar(dir, hide, &taskbars())
+}
+
+unsafe fn apply_taskbar(dir: &Path, hide: bool, bars: &[HWND]) -> Result<()> {
+    let file = dir.join("taskbar-restore.json");
     let mut restored = false;
-    for &h in &bars {
+    for &h in bars {
         if dock::class(h) != "Shell_TrayWnd" {
             continue;
         }
@@ -484,7 +582,7 @@ pub unsafe fn taskbar(dir: &Path, hide: bool) -> Result<()> {
     if !restored {
         return Ok(());
     }
-    for h in bars {
+    for &h in bars {
         if (IsWindowVisible(h) != 0) == hide {
             ShowWindow(h, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }

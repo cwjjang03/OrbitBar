@@ -8,12 +8,18 @@ use std::{
     path::Path,
     process::Command,
     ptr,
+    time::Instant,
 };
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::*},
     System::Threading::*,
-    UI::{Controls::Dialogs::*, Shell::*, WindowsAndMessaging::*},
+    UI::{
+        Controls::Dialogs::*,
+        Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+        Shell::*,
+        WindowsAndMessaging::*,
+    },
 };
 
 pub const DEFAULT_TRANSPARENCY: u8 = 60;
@@ -194,9 +200,6 @@ unsafe fn monitor_bounds(h: HWND) -> Option<RECT> {
     (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor) != 0)
         .then_some(monitor.rcMonitor)
 }
-pub unsafe fn is_fullscreen(h: HWND) -> bool {
-    monitor_bounds(h).and_then(|s| area(h, s)) == Some(true)
-}
 unsafe fn title(h: HWND) -> Option<String> {
     let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
     if IsWindowVisible(h) == 0
@@ -336,66 +339,171 @@ pub fn valid(w: &Window) -> bool {
         IsWindow(h) != 0 && pid(h) == w.pid && path(w.pid).eq_ignore_ascii_case(&w.path)
     }
 }
-pub fn window(w: &Window, close: bool, toggle: bool) -> Result<()> {
+// Only consider the first application covering the destination monitor. Start
+// and the Dock themselves can temporarily sit above a fullscreen application.
+pub(crate) unsafe fn covering_window(h: HWND) -> Option<HWND> {
+    let screen = monitor_bounds(h)?;
+    let root = GetAncestor(h, GA_ROOTOWNER);
+    for other in windows() {
+        if other == h && IsIconic(h) == 0 {
+            break;
+        }
+        if GetAncestor(other, GA_ROOTOWNER) == root || title(other).is_none() {
+            continue;
+        }
+        let Some(full) = area(other, screen) else {
+            continue;
+        };
+        let p = path(pid(other));
+        if matches!(
+            stem(&p).to_ascii_lowercase().as_str(),
+            "startmenuexperiencehost" | "searchhost" | "shellexperiencehost" | "textinputhost"
+        ) {
+            continue;
+        }
+        // Never minimize a normal maximized window or a desktop component.
+        return (full && !p.is_empty() && !protected(&p)).then_some(other);
+    }
+    None
+}
+
+unsafe fn last_input() -> Option<u32> {
+    let mut input = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    (GetLastInputInfo(&mut input) != 0).then_some(input.dwTime)
+}
+
+unsafe fn focus(h: HWND) {
+    let popup = GetLastActivePopup(h);
+    let target = if !popup.is_null() && IsWindowVisible(popup) != 0 && IsIconic(popup) == 0 {
+        popup
+    } else {
+        h
+    };
+    // HWND_TOP keeps the selected app in its existing topmost/non-topmost band.
+    if IsIconic(h) == 0 {
+        SetWindowPos(
+            target,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        );
+    }
+    SetForegroundWindow(target);
+}
+
+// Restoring a window on another GUI thread is asynchronous. If dismissing
+// Start or the Dock hands focus back to the fullscreen app, retry briefly
+// from the same UI thread. Never chase a later click or another application.
+pub struct Switch {
+    h: HWND,
+    pid: u32,
+    from: HWND,
+    cover: Option<HWND>,
+    input: u32,
+    started: Instant,
+    attempts: usize,
+}
+
+const RETRIES_MS: [u128; 3] = [35, 120, 300];
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Stop,
+    Wait,
+    Retry,
+}
+
+fn switch_step(
+    elapsed: u128,
+    attempts: usize,
+    unchanged: bool,
+    selected: bool,
+    source: bool,
+) -> Step {
+    if !unchanged || (!selected && !source) || elapsed > 450 {
+        Step::Stop
+    } else if !selected
+        && RETRIES_MS
+            .get(attempts)
+            .is_some_and(|&delay| elapsed >= delay)
+    {
+        Step::Retry
+    } else {
+        Step::Wait
+    }
+}
+
+impl Switch {
+    pub unsafe fn tick(&mut self) -> bool {
+        let h = self.h;
+        if pid(h) != self.pid || IsWindowVisible(h) == 0 {
+            return false;
+        }
+        let front = GetForegroundWindow();
+        let root = GetAncestor(front, GA_ROOTOWNER);
+        let selected = (front == h || root == h) && IsIconic(h) == 0;
+        let source = front.is_null()
+            || front == self.from
+            || self.cover == Some(root)
+            || pid(front) == std::process::id()
+            || front == h;
+        match switch_step(
+            self.started.elapsed().as_millis(),
+            self.attempts,
+            last_input() == Some(self.input),
+            selected,
+            source,
+        ) {
+            Step::Stop => return false,
+            Step::Wait => (),
+            Step::Retry => {
+                self.attempts += 1;
+                focus(h);
+            }
+        }
+        self.attempts < RETRIES_MS.len()
+    }
+}
+
+pub fn window(w: &Window, close: bool, toggle: bool) -> Result<Option<Switch>> {
     unsafe {
         ensure!(valid(w), "창이 변경되었습니다");
         let h = w.id as HWND;
         if close {
             PostMessageW(h, WM_CLOSE, 0, 0);
-            return Ok(());
+            return Ok(None);
         }
-        if toggle && IsIconic(h) == 0 && GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == h {
+        let from = GetForegroundWindow();
+        let input = last_input();
+        let cover = covering_window(h);
+        if toggle && cover.is_none() && IsIconic(h) == 0 && GetAncestor(from, GA_ROOTOWNER) == h {
             ShowWindowAsync(h, SW_MINIMIZE);
-            return Ok(());
+            return Ok(None);
+        }
+        if let Some(other) = cover {
+            // Release the monitor before restoration, even for a non-topmost
+            // fullscreen game which can otherwise reclaim the foreground.
+            ShowWindowAsync(other, SW_SHOWMINNOACTIVE);
         }
         if IsIconic(h) != 0 {
             ShowWindowAsync(h, SW_RESTORE);
         }
-        let popup = GetLastActivePopup(h);
-        let target = if IsWindowVisible(popup) != 0 {
-            popup
-        } else {
-            h
-        };
-        SetForegroundWindow(target);
-        let id = h as isize;
-        let pid0 = w.pid;
-        std::thread::spawn(move || {
-            let h = id as HWND;
-            for _ in 0..25 {
-                if pid(h) != pid0 {
-                    return;
-                }
-                if GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == h && IsIconic(h) == 0 {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10))
-            }
-            if pid(h) != pid0
-                || IsIconic(h) != 0
-                || GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) != h
-            {
-                return;
-            }
-            let Some(screen) = monitor_bounds(h) else {
-                return;
-            };
-            for other in windows() {
-                if other == h {
-                    break;
-                }
-                if GetWindowLongW(other, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0
-                    && GetAncestor(other, GA_ROOTOWNER) != h
-                    && title(other).is_some()
-                    && area(other, screen) == Some(true)
-                    && GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == h
-                {
-                    ShowWindowAsync(other, SW_SHOWMINNOACTIVE);
-                    break;
-                }
-            }
-        });
-        Ok(())
+        focus(h);
+        Ok(input.map(|input| Switch {
+            h,
+            pid: w.pid,
+            from,
+            cover,
+            input,
+            started: Instant::now(),
+            attempts: 0,
+        }))
     }
 }
 pub fn execute(target: &str, args: &str, wd: &str) -> Result<()> {
@@ -645,6 +753,18 @@ mod tests {
         assert_ne!(key("SampleApp"), key("OtherApp"));
         assert_eq!(key("SampleApp").len(), 32);
         assert!(protected("C:\\Windows\\explorer.exe"));
+    }
+    #[test]
+    fn retry_only_until_another_selection() {
+        use Step::*;
+        assert_eq!(switch_step(15, 0, true, false, true), Wait);
+        assert_eq!(switch_step(40, 0, true, false, true), Retry);
+        assert_eq!(switch_step(60, 1, true, false, true), Wait);
+        assert_eq!(switch_step(180, 1, true, true, false), Wait);
+        assert_eq!(switch_step(200, 1, true, false, true), Retry);
+        assert_eq!(switch_step(210, 1, false, false, true), Stop);
+        assert_eq!(switch_step(210, 1, true, false, false), Stop);
+        assert_eq!(switch_step(500, 2, true, false, true), Stop);
     }
     #[test]
     fn fullscreen() {
