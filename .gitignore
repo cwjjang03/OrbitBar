@@ -1,0 +1,40 @@
+# Local builds and per-machine Cargo configuration
+/target/
+/release/
+/review/
+/.cargo/
+*.exe
+*.pdb
+*.zip
+*.log
+*.tmp
+*.bak
+
+# Credentials and local secrets
+.env
+.env.*
+*.p8
+*.p12
+*.pfx
+*.pem
+*.key
+*.mobileprovision
+*.token
+*.secret
+*credentials*.json
+*secrets*.json
+
+# Local app data, account exports and test captures
+/backup/
+/icons/
+/*.json
+*.jsonl
+*.ics
+*.vcf
+*.ldb
+*.sqlite*
+*.dmp
+/*.png
+/*.jpg
+/*.webp
+/*.mp4

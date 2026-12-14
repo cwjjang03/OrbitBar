@@ -1,0 +1,36 @@
+[package]
+name = "orbitbar"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "A native Windows status bar and application dock built in Rust"
+rust-version = "1.88"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features=["derive"] }
+serde_json = "1"
+chrono = "0.4"
+chrono-tz = "0.10"
+roxmltree = "0.21"
+zeroize = "1"
+reqwest = {version="0.12", default-features=false, features=["blocking","native-tls"]}
+tokio = {version="1", features=["sync","macros","rt","time"]}
+systray-util = { path="vendor/systray-util" }
+ab_glyph = "0.2"
+tiny-skia = "0.11"
+image = {version="0.25", default-features=false,features=["png","ico"]}
+sha2 = "0.10"
+rusty-leveldb = "3"
+tempfile = "3"
+windows-core = "0.58"
+windows = { version="0.58",features=[
+"Win32_Devices_FunctionDiscovery","Win32_System_Com_StructuredStorage","Win32_System_Ole","Win32_System_Variant","Win32_System_Com","Win32_UI_Shell_Common","Win32_UI_Shell_PropertiesSystem","Win32_UI_Shell","Win32_UI_Accessibility","Win32_Media_Audio_Endpoints","Win32_Media_Audio","Win32_System_SystemServices","Win32_UI_WindowsAndMessaging","Win32_Storage_FileSystem","Win32_Graphics_Gdi"]}
+windows-sys = {version="0.61",features=[
+"Win32_UI_WindowsAndMessaging","Win32_Graphics_Dwm","Win32_Graphics_Gdi","Win32_UI_Controls_Dialogs","Win32_UI_HiDpi","Win32_UI_Input_Ime","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Shell","Win32_UI_Accessibility","Win32_System_Threading","Win32_System_LibraryLoader","Win32_Security_Credentials","Win32_System_SystemInformation","Win32_System_Power","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Win32_Storage_FileSystem","Win32_System_Diagnostics_ToolHelp","Win32_System_Com","Win32_System_Memory","Win32_System_Ole","Win32_System_ProcessStatus","Win32_System_RemoteDesktop"]}
+
+[profile.dev]
+debug = 0
+[profile.release]
+strip = true
+opt-level = 2
