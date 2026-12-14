@@ -5,7 +5,7 @@ use crate::{
     net, now,
     paint::*,
     shell, store, sys,
-    transition::Animator,
+    transition::{Activation, Animator},
     tray::{self, Action},
     ui::{Act, Frame, Model, Panel},
     wide,
@@ -401,14 +401,31 @@ impl App {
         self.refresh_at = 0;
         Ok(())
     }
+    unsafe fn select_window(
+        &mut self,
+        w: &dock::Window,
+        origin: Option<R>,
+        close: bool,
+        toggle: bool,
+    ) -> Result<()> {
+        let front = GetForegroundWindow();
+        // The cached fullscreen flag only describes the primary monitor.
+        let external = self.other(front).then_some(front);
+        let full = self.m.full || external.is_some_and(|h| dock::is_fullscreen(h));
+        let activation = Activation::for_selection(full, self.m.start, external, self.previous);
+        let result = self.animator.raise(w, origin, close, toggle, activation);
+        self.dismiss(false);
+        self.refresh_at = 0;
+        result
+    }
     unsafe fn activate(&mut self, key: &str, button: u32) -> Result<()> {
         let Some(g) = self.m.groups.iter().find(|g| g.pin.key == key).cloned() else {
             return Ok(());
         };
         let launch = button == WM_MBUTTONUP || native::key(VK_SHIFT) || g.windows.is_empty();
         let cycle = native::key(VK_CONTROL);
-        self.dismiss(false);
         if launch {
+            self.dismiss(false);
             return self.launch(&g, &[]);
         }
         let w = if cycle {
@@ -425,8 +442,7 @@ impl App {
                 .unwrap_or(&g.windows[0])
         };
         self.last_selected.insert(key.into(), w.id);
-        self.animator
-            .raise(w, self.origins.get(key).copied(), false, !cycle)
+        self.select_window(w, self.origins.get(key).copied(), false, !cycle)
     }
     fn scroll(&mut self, amount: i32) {
         let n = match self.m.panel {
@@ -580,9 +596,7 @@ impl App {
                     .as_ref()
                     .and_then(|k| self.origins.get(k))
                     .copied();
-                self.dismiss(false);
-                self.animator
-                    .raise(&w, origin, close || msg == WM_MBUTTONUP, false)?;
+                self.select_window(&w, origin, close || msg == WM_MBUTTONUP, false)?;
             }
             Act::Run | Act::Restart | Act::Terminate | Act::Pin => {
                 let g = self.m.group().cloned().context("앱이 닫혔습니다")?;
@@ -1305,9 +1319,15 @@ impl App {
         );
         let n = &self.m.network;
         let s = self.m.data.samples.last();
+        // A fullscreen startup reserves the work area before the first top bar paint.
+        let top_height = if self.top.visible {
+            self.top.bounds.h
+        } else {
+            self.px(TOP_HEIGHT)
+        };
         store::save(
             self.dir.join("status.json"),
-            &serde_json::json!({"pid":std::process::id(),"at":now(),"top":self.top.visible,"topHeight":self.top.bounds.h,"workTop":info.rcWork.top,"workBottom":info.rcWork.bottom,"screenBottom":self.screen.bottom,"dock":self.dock.visible,"dockWidth":self.dock_rect().w,"dockTransparency":self.m.dock_settings.transparency,"full":self.m.full,"start":self.m.start,"keyboard":self.m.keyboard.is_some(),"hotkey":self.hotkey,"taskbarHidden":self.m.dock_settings.hide_taskbar,"taskbarsVisible":native::taskbars().into_iter().filter(|&h|IsWindowVisible(h)!=0).count(),"panel":format!("{:?}",self.m.panel),"thumbnails":self.pop.thumb_count(),"tray":self.m.tray.len(),"pins":self.m.pins.len(),"apps":self.m.groups.len(),"icons":self.m.icons.len(),"sensors":s.map(|s|s.values.map(|v|v.is_some())),"audio":!self.m.audio.name.is_empty(),"network":n.status(now()).0,"pingTarget":net::TARGET,"pingMs":n.latency(now()),"networkHistory":n.events.len(),"probes":n.probes,"precise":n.precise(now()),"historyRevision":n.revision,"samples":self.m.data.samples.len(),"calendarConnected":self.m.agenda.count>0,"jumpItems":self.m.jumps.len()}),
+            &serde_json::json!({"pid":std::process::id(),"at":now(),"top":self.top.visible,"topHeight":top_height,"workTop":info.rcWork.top,"workBottom":info.rcWork.bottom,"screenBottom":self.screen.bottom,"dock":self.dock.visible,"dockWidth":self.dock_rect().w,"dockTransparency":self.m.dock_settings.transparency,"full":self.m.full,"start":self.m.start,"keyboard":self.m.keyboard.is_some(),"hotkey":self.hotkey,"taskbarHidden":self.m.dock_settings.hide_taskbar,"taskbarsVisible":native::taskbars().into_iter().filter(|&h|IsWindowVisible(h)!=0).count(),"panel":format!("{:?}",self.m.panel),"thumbnails":self.pop.thumb_count(),"tray":self.m.tray.len(),"pins":self.m.pins.len(),"apps":self.m.groups.len(),"icons":self.m.icons.len(),"sensors":s.map(|s|s.values.map(|v|v.is_some())),"audio":!self.m.audio.name.is_empty(),"network":n.status(now()).0,"pingTarget":net::TARGET,"pingMs":n.latency(now()),"networkHistory":n.events.len(),"probes":n.probes,"precise":n.precise(now()),"historyRevision":n.revision,"samples":self.m.data.samples.len(),"calendarConnected":self.m.agenda.count>0,"jumpItems":self.m.jumps.len()}),
         )
     }
     unsafe fn run(&mut self, bar: &mut native::Appbar) -> Result<()> {

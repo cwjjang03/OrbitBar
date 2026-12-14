@@ -3,6 +3,33 @@ use crate::native;
 use windows_sys::Win32::UI::HiDpi::*;
 
 #[test]
+fn selection_timing() {
+    use Activation::{DuringAnimation, OnClick};
+    let front = 1usize as HWND;
+    let previous = 2usize as HWND;
+    let timing = |full, start, external| Activation::for_selection(full, start, external, previous);
+    assert_eq!(timing(false, false, Some(front)), DuringAnimation);
+    assert_eq!(
+        timing(true, false, Some(front)),
+        OnClick { background: front }
+    );
+    for full in [true, false] {
+        assert_eq!(
+            timing(full, false, None),
+            OnClick {
+                background: previous
+            }
+        );
+        assert_eq!(
+            timing(full, true, Some(front)),
+            OnClick {
+                background: null_mut()
+            }
+        );
+    }
+}
+
+#[test]
 fn origin_and_aspect_ratio() {
     for icon in [r(673, 1322, 73, 73), r(1880, 1325, 55, 55)] {
         for end in [
@@ -140,7 +167,9 @@ fn restore_fixture() {
             destination(h, SIZE::default())
         );
         let mut animation = Animator::default();
-        animation.raise(&w, Some(icon), false, false).unwrap();
+        animation
+            .raise(&w, Some(icon), false, false, Activation::DuringAnimation)
+            .unwrap();
         assert!(animation.playing());
         let start = Instant::now();
         let mut samples = vec![];
@@ -344,6 +373,144 @@ fn installed_restore() {
             SetForegroundWindow(front);
         }
         if dock::pid(h) == child.id() {
+            PostMessageW(h, WM_CLOSE, 0, 0);
+        }
+        child.wait().unwrap();
+        result.unwrap();
+    }
+}
+
+// The fullscreen window and the target need different executable names so that
+// clicking the Dock icon selects the target instead of toggling the cover.
+#[test]
+#[ignore = "Exercises the installed Dock using a transparent fullscreen window"]
+fn installed_fullscreen_switch() {
+    unsafe {
+        use crate::{store, ui::Model};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let (screen, scale) = native::monitor();
+        let before = GetForegroundWindow();
+        let find = |name: &str| FindWindowW(wide(native::CLASS).as_ptr(), wide(name).as_ptr());
+        let bar = find("OrbitBar · Dock");
+        let top = find("OrbitBar · 상단바");
+        let panel = find("OrbitBar · 패널");
+        assert!(!bar.is_null() && !top.is_null() && !panel.is_null());
+        assert!(IsWindowVisible(panel) == 0 && IsWindowVisible(bar) == 0);
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp
+            .path()
+            .join(format!("OrbitTarget-{}.exe", std::process::id()));
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let name = format!("OrbitBar switch test {}", std::process::id());
+        let mut child = std::process::Command::new(&exe)
+            .args(["installed_restore", "--ignored"])
+            .env("ORBIT_DOCK_SOURCE", &name)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let cover = Host(CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_APPWINDOW | WS_EX_TOPMOST,
+            wide("STATIC").as_ptr(),
+            wide("OrbitBar fullscreen test").as_ptr(),
+            WS_POPUP,
+            screen.left,
+            screen.top,
+            screen.right - screen.left,
+            screen.bottom - screen.top,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        ));
+        assert!(SetLayeredWindowAttributes(cover.0, 0, 1, LWA_ALPHA) != 0);
+        ShowWindow(cover.0, SW_SHOWNOACTIVATE);
+        pump(750);
+        let h = FindWindowW(null(), wide(&name).as_ptr());
+        let result = (|| -> anyhow::Result<()> {
+            use anyhow::ensure;
+            ensure!(!h.is_null() && dock::pid(h) == child.id() && IsIconic(h) != 0);
+            ensure!(GetForegroundWindow() == before && IsWindowVisible(top) == 0);
+            let m = Model::load(&store::home());
+            let group_index = || {
+                // Count the test process's fullscreen window exactly as the
+                // running Dock does, excluding only OrbitBar itself.
+                let (groups, full) = dock::collect_for_process(
+                    &m.pins,
+                    &m.order,
+                    &mut Default::default(),
+                    screen,
+                    dock::pid(bar),
+                );
+                let i = groups
+                    .iter()
+                    .position(|g| g.windows.len() == 1 && g.windows[0].id == h as isize)?;
+                full.then_some((i, groups.len()))
+            };
+            let (idx, count) = group_index().unwrap();
+            let px = |v: i32| (v as f32 * scale).round() as i32;
+            // A posted WM_HOTKEY does not grant the foreground rights that a
+            // registered keyboard shortcut gives to the receiving process.
+            let state: serde_json::Value = store::get(store::home().join("status.json")).unwrap();
+            ensure!(state["pid"] == dock::pid(bar) && state["hotkey"] == true);
+            ensure!(![
+                VK_LBUTTON, VK_RBUTTON, VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, 0x44
+            ]
+            .into_iter()
+            .any(native::key));
+            native::keys(&[VK_CONTROL, VK_MENU, 0x44])?;
+            let sent = Instant::now();
+            while sent.elapsed() < Duration::from_secs(1)
+                && (IsWindowVisible(bar) == 0 || GetForegroundWindow() != bar)
+            {
+                pump(8);
+            }
+            let b = current(bar).unwrap();
+            ensure!(IsWindowVisible(bar) != 0, "Dock did not appear");
+            ensure!(GetForegroundWindow() == bar, "Dock did not gain focus");
+            let expected_width = px(count as i32 * 58 + 42);
+            ensure!(
+                b.w == expected_width,
+                "Dock width {} (expected {expected_width})",
+                b.w
+            );
+            ensure!(
+                group_index() == Some((idx, count)),
+                "Dock group order changed"
+            );
+            ensure!(![VK_LBUTTON, VK_RBUTTON, VK_SHIFT, VK_CONTROL, VK_MENU]
+                .into_iter()
+                .any(native::key));
+            let xy = ((px(34) as isize) << 16) | px(50 + idx as i32 * 58) as isize;
+            PostMessageW(bar, WM_LBUTTONDOWN, 1, xy);
+            PostMessageW(bar, WM_LBUTTONUP, 0, xy);
+            let start = Instant::now();
+            let mut first_focus = None;
+            while start.elapsed() < Duration::from_millis(650) {
+                if GetForegroundWindow() == h {
+                    first_focus.get_or_insert(start.elapsed());
+                }
+                pump(4);
+            }
+            println!("first target focus: {first_focus:?}");
+            let focused = GetForegroundWindow() == h;
+            let restored = IsIconic(h) == 0;
+            let uncovered = IsIconic(cover.0) != 0;
+            println!(
+                "fullscreen Dock: focused={focused}, restored={restored}, uncovered={uncovered}"
+            );
+            ensure!(focused && restored && uncovered);
+            Ok(())
+        })();
+        if GetForegroundWindow() == bar {
+            PostMessageW(bar, WM_KEYDOWN, VK_ESCAPE as usize, 1);
+            pump(50);
+        }
+        if [h, cover.0].contains(&GetForegroundWindow()) && IsWindow(before) != 0 {
+            SetForegroundWindow(before);
+        }
+        drop(cover);
+        if !h.is_null() && dock::pid(h) == child.id() {
             PostMessageW(h, WM_CLOSE, 0, 0);
         }
         child.wait().unwrap();

@@ -186,6 +186,17 @@ unsafe fn area(h: HWND, s: RECT) -> Option<bool> {
     c.bottom += origin.y;
     intersects(c, s).then(|| covers(c, s, GetWindowLongW(h, GWL_STYLE) as u32, o))
 }
+unsafe fn monitor_bounds(h: HWND) -> Option<RECT> {
+    let mut monitor = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as _,
+        ..Default::default()
+    };
+    (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor) != 0)
+        .then_some(monitor.rcMonitor)
+}
+pub unsafe fn is_fullscreen(h: HWND) -> bool {
+    monitor_bounds(h).and_then(|s| area(h, s)) == Some(true)
+}
 unsafe fn title(h: HWND) -> Option<String> {
     let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
     if IsWindowVisible(h) == 0
@@ -219,6 +230,16 @@ pub fn collect(
     attention: &mut HashSet<isize>,
     screen: RECT,
 ) -> (Vec<Group>, bool) {
+    collect_for_process(pins, order, attention, screen, std::process::id())
+}
+
+pub fn collect_for_process(
+    pins: &[Pin],
+    order: &[String],
+    attention: &mut HashSet<isize>,
+    screen: RECT,
+    bar_pid: u32,
+) -> (Vec<Group>, bool) {
     unsafe {
         let mut groups: Vec<Group> = pins
             .iter()
@@ -241,7 +262,7 @@ pub fn collect(
             }
             let pid = pid(h);
             let p = paths.entry(pid).or_insert_with(|| path(pid)).clone();
-            if p.is_empty() || pid == std::process::id() {
+            if p.is_empty() || pid == bar_pid {
                 continue;
             }
             let name = stem(&p);
@@ -350,16 +371,15 @@ pub fn window(w: &Window, close: bool, toggle: bool) -> Result<()> {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10))
             }
-            if GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) != h {
+            if pid(h) != pid0
+                || IsIconic(h) != 0
+                || GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) != h
+            {
                 return;
             }
-            let mut monitor = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as _,
-                ..Default::default()
+            let Some(screen) = monitor_bounds(h) else {
+                return;
             };
-            if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor) == 0 {
-                return;
-            }
             for other in windows() {
                 if other == h {
                     break;
@@ -367,7 +387,7 @@ pub fn window(w: &Window, close: bool, toggle: bool) -> Result<()> {
                 if GetWindowLongW(other, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0
                     && GetAncestor(other, GA_ROOTOWNER) != h
                     && title(other).is_some()
-                    && area(other, monitor.rcMonitor) == Some(true)
+                    && area(other, screen) == Some(true)
                     && GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == h
                 {
                     ShowWindowAsync(other, SW_SHOWMINNOACTIVE);

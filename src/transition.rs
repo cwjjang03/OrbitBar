@@ -213,7 +213,12 @@ enum Phase {
 }
 
 impl Flight {
-    unsafe fn start(window: dock::Window, icon: R, previous: HWND, fresh: bool) -> Option<Self> {
+    unsafe fn start(
+        window: dock::Window,
+        icon: R,
+        previous: HWND,
+        immediate: bool,
+    ) -> Option<Self> {
         let h = window.id as HWND;
         if !enabled() || !dock::valid(&window) || IsWindowVisible(h) == 0 {
             return None;
@@ -227,9 +232,9 @@ impl Flight {
             return None;
         }
         let host = Host::create(area)?;
-        // A newly launched window may already be in front. Where possible keep
-        // the previous foreground surface beneath the growing live thumbnail.
-        let background = if fresh
+        // For a launch or immediate switch, composite the previous window
+        // behind the growing thumbnail while the real target is in front.
+        let background = if immediate
             && previous != h
             && !previous.is_null()
             && IsWindowVisible(previous) != 0
@@ -251,7 +256,11 @@ impl Flight {
             bounds: area,
             start: Instant::now(),
             previous,
-            phase: if fresh { Phase::Visible } else { Phase::Raise },
+            phase: if immediate {
+                Phase::Visible
+            } else {
+                Phase::Raise
+            },
             thumbnail,
             _background: background,
             _host: host,
@@ -333,6 +342,33 @@ struct Launch {
     started: Instant,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Activation {
+    DuringAnimation,
+    OnClick { background: HWND },
+}
+
+impl Activation {
+    pub fn for_selection(full: bool, start: bool, external: Option<HWND>, previous: HWND) -> Self {
+        // A launcher can close and a focused Dock can hide as soon as the
+        // click is handled. Neither may cancel a pending window activation.
+        if start {
+            Self::OnClick {
+                background: null_mut(),
+            }
+        } else if let Some(front) = external {
+            if !full {
+                return Self::DuringAnimation;
+            }
+            Self::OnClick { background: front }
+        } else {
+            Self::OnClick {
+                background: previous,
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Animator {
     launch: Option<Launch>,
@@ -355,19 +391,31 @@ impl Animator {
         icon: Option<R>,
         close: bool,
         toggle: bool,
+        activation: Activation,
     ) -> anyhow::Result<()> {
         self.cancel();
         let front = GetForegroundWindow();
         let h = w.id as HWND;
         if !close && (IsIconic(h) != 0 || GetAncestor(front, GA_ROOTOWNER) != h) {
             if let Some(origin) = icon {
-                self.flight = Flight::start(w.clone(), origin, front, false);
-                if self.playing() {
-                    return Ok(());
+                match activation {
+                    Activation::DuringAnimation => {
+                        self.flight = Flight::start(w.clone(), origin, front, false);
+                        if self.playing() {
+                            return Ok(());
+                        }
+                    }
+                    Activation::OnClick { background } => {
+                        self.flight = Flight::start(w.clone(), origin, background, true);
+                    }
                 }
             }
         }
-        dock::window(w, close, toggle)
+        let result = dock::window(w, close, toggle);
+        if result.is_err() {
+            self.cancel();
+        }
+        result
     }
 
     pub unsafe fn expect(&mut self, g: &dock::Group, icon: Option<R>, previous: HWND) {
