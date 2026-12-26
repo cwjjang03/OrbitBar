@@ -28,6 +28,17 @@ cargo build --release --locked
 - 주 화면에 전체화면 앱이 떠 있을 때는 두 바가 숨겨집니다. 시작 메뉴를 열거나 Ctrl+Alt+D로 Dock을 불러올 수 있습니다.
 - Dock의 빈 공간을 우클릭해서 Windows 작업 표시줄 숨김을 켜면 시작 메뉴를 열어도 기본 작업 표시줄은 숨겨집니다. Explorer가 주 화면이나 보조 화면의 작업 표시줄을 다시 표시하는 이벤트를 감지해 처리합니다. OrbitBar를 종료하거나 숨김을 끄면 이전 설정을 복원합니다.
 
+## 작업 관리자
+
+상단바 왼쪽 원에서 **작업 관리자**를 선택하면 별도의 Rust 프로세스가 열립니다. 다시 선택하면 열린 창을 앞으로 가져옵니다. 최소화한 창을 Dock에서 복원하거나 `orbitbar.exe --task-manager`로 직접 실행할 수 있습니다. Windows의 기본 작업 관리자와 Ctrl+Shift+Esc는 그대로 사용할 수 있습니다.
+
+- **프로세스와 세부 정보**에서 이름·PID·경로를 검색하고 열 제목을 눌러 정렬합니다. 행을 두 번 클릭하면 해당 창으로 전환합니다. 우클릭하면 파일 위치, 우선순위 변경, 작업 끝내기가 나옵니다. 메모리는 작업 집합, I/O는 프로세스의 전체 읽기·쓰기 속도, TCP는 연결된 소켓 수입니다.
+- **성능**에서 CPU, 메모리, 물리 디스크 읽기·쓰기, 네트워크 송수신, GPU 사용량의 최근 60회 측정값을 봅니다. GPU는 가장 바쁜 엔진을 기준으로 표시합니다. 읽지 못한 값은 `—`로 표시합니다.
+- **앱 기록**은 관리자를 실행한 동안 관측한 CPU 시간, 개별 프로세스의 최대 메모리와 입출력 누계입니다. 닫으면 기록이 사라집니다. **사용자**에서 세션을 두 번 클릭하면 해당 세션으로 목록을 좁힙니다.
+- **시작 앱**은 Run 레지스트리 키와 시작프로그램 폴더에 등록된 항목을 표시합니다. 사용 여부는 **시작 앱 설정**에서 Windows 설정을 열어 변경합니다. **서비스**에서는 상태를 보고 권한이 있으면 확인 후 시작하거나 중지할 수 있습니다.
+- Ctrl+F는 검색, Ctrl+N은 새 작업 실행, F5는 새로 고침, Delete는 선택한 작업 종료 확인, Esc는 입력 취소입니다. 우측 상단에서 갱신을 일시 정지하거나 갱신 주기 및 항상 위에 표시를 선택합니다.
+- 종료와 우선순위 변경은 확인 후 같은 프로세스인지 생성 시각과 경로로 재검사합니다. 시스템 세션, 핵심 Windows 구성 요소와 OrbitBar는 보호합니다. 권한을 자동으로 높이지 않습니다. 프로세스 목록, 사용자 이름과 입력한 명령은 OrbitBar에서 파일에 저장하거나 전송하지 않습니다.
+
 ## Zebar에서 전환하기
 
 기존 `Zebar Early Startup` 예약 작업과 `starter-local` 설정이 있는 환경에서만 `switch.ps1`을 사용합니다. 일반 실행에는 이 스크립트가 필요 없습니다.
@@ -65,6 +76,10 @@ Dock과 트레이 아이콘은 원본의 색상에 알파를 미리 곱한 뒤 L
 cargo fmt --check
 cargo clippy --locked --release --all-targets -- -D warnings
 cargo test --locked --release
+cargo build --locked --release
+cargo test --locked --release manager_isolated_window -- --ignored
+cargo test --locked --release task_manager_probe -- --ignored
+cargo test --locked --release manager_preview -- --ignored
 cargo test --locked --release dock_icon_preview -- --ignored --nocapture
 cargo test --locked --release window_checks::private_desktop -- --ignored --nocapture
 cargo test --locked --release window_checks::installed_ -- --ignored --nocapture --test-threads=1
@@ -73,6 +88,8 @@ cargo test --locked --release glass_tests -- --ignored --nocapture --test-thread
 .\test-windows.ps1 -TopOnly -Snapshots
 .\test-windows.ps1 -Pointer -Snapshots
 ```
+
+`manager_isolated_window`는 별도 데스크톱에서 빌드한 작업 관리자 창과 Dock 등록, 입력 및 종료를 검사합니다. `task_manager_probe`는 실제 성능 카운터를 읽고 직접 만든 시험용 자식 프로세스에만 우선순위 변경과 종료를 요청합니다. `manager_preview`는 가상 데이터로 프로세스와 성능 화면을 `review`에 저장합니다.
 
 `dock_icon_preview`는 로컬 고정 앱을 기본 크기와 확대 상태로 그려 `review/icons-normal.png`와 `review/icons-zoom.png`로 저장합니다. `private_desktop`은 사용자의 화면을 전환하지 않고 별도 Windows 데스크톱에서 창 복원과 작업 표시줄 모의 창의 표시 이벤트를 검사합니다.
 

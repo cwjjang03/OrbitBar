@@ -519,7 +519,7 @@ impl App {
             Act::System(i) => {
                 self.dismiss(false);
                 if i == 2 {
-                    dock::execute(&sys("Taskmgr.exe").to_string_lossy(), "", "")?;
+                    self.switching = crate::manager::launch()?;
                 } else if dock::confirm(
                     [
                         "컴퓨터를 종료할까요?",

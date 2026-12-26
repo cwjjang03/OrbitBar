@@ -143,7 +143,7 @@ impl Metrics {
         }
     }
 }
-fn raw() -> [u64; 4] {
+pub(crate) fn raw() -> [u64; 4] {
     unsafe {
         let mut idle = FILETIME::default();
         let mut k = idle;

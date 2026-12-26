@@ -470,7 +470,35 @@ pub unsafe fn dib(w: i32, h: i32, bits: &mut *mut std::ffi::c_void) -> HBITMAP {
         0,
     )
 }
+pub fn manager_icon() -> Pixmap {
+    let mut pix = Pixmap::new(128, 128).unwrap();
+    let mut fill = |b: R, rad: i32, col: u32| {
+        let mut paint = Paint::default();
+        paint.set_color(color(col));
+        pix.fill_path(
+            &Canvas::rounded(b.x as f32, b.y as f32, b.w as f32, b.h as f32, rad as f32),
+            &paint,
+            tiny_skia::FillRule::Winding,
+            Transform::from_scale(2., 2.),
+            None,
+        );
+    };
+    fill(r(2, 2, 60, 60), 15, MINT);
+    fill(r(4, 4, 56, 56), 13, 0xff152523);
+    for (i, height) in [15, 28, 21, 35].into_iter().enumerate() {
+        fill(
+            r(13 + i as i32 * 10, 48 - height, 7, height),
+            3,
+            if i == 3 { WHITE } else { MINT },
+        );
+    }
+    pix
+}
+
 pub fn app_icon(dir: &Path, pin: &Pin) -> Option<Pixmap> {
+    if pin.process == "orbitbar" && pin.arguments.as_deref() == Some(crate::manager::ARG) {
+        return Some(manager_icon());
+    }
     let cached = dir.join("icons").join(format!("{}.png", pin.key));
     for src in std::iter::once(cached).chain(pin.icon_path.iter().map(std::path::PathBuf::from)) {
         if src.extension().is_some_and(|x| x == "png" || x == "ico") {
@@ -480,17 +508,27 @@ pub fn app_icon(dir: &Path, pin: &Pin) -> Option<Pixmap> {
             }
         }
     }
-    unsafe {
-        let mut icon = ptr::null_mut();
-        let mut side = 0;
-        'paths: for path in pin
-            .icon_path
+    extract_icon(
+        pin.icon_path
             .iter()
             .chain([&pin.target])
             .chain(pin.shortcut.iter())
-        {
+            .map(String::as_str),
+        [256, 96],
+    )
+}
+
+pub fn exe_icon(path: &str) -> Option<Pixmap> {
+    extract_icon([path], [48, 32])
+}
+
+fn extract_icon<'a>(paths: impl IntoIterator<Item = &'a str>, sizes: [u32; 2]) -> Option<Pixmap> {
+    unsafe {
+        let mut icon = ptr::null_mut();
+        let mut side = 0;
+        'paths: for path in paths {
             let path = wide(path);
-            for requested in [256, 96] {
+            for requested in sizes {
                 SHDefExtractIconW(path.as_ptr(), 0, 0, &mut icon, ptr::null_mut(), requested);
                 if !icon.is_null() {
                     side = requested as i32;

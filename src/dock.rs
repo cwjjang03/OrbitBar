@@ -270,19 +270,24 @@ pub fn collect_for_process(
             }
             let name = stem(&p);
             let process = name.to_lowercase();
-            if matches!(
-                process.as_str(),
-                "shellexperiencehost"
-                    | "startmenuexperiencehost"
-                    | "searchhost"
-                    | "textinputhost"
-                    | "zebar"
-                    | "zebardesktop"
-                    | "orbitbar"
-            ) {
+            let manager = process == "orbitbar" && class(h) == crate::manager::CLASS;
+            if !manager
+                && matches!(
+                    process.as_str(),
+                    "shellexperiencehost"
+                        | "startmenuexperiencehost"
+                        | "searchhost"
+                        | "textinputhost"
+                        | "zebar"
+                        | "zebardesktop"
+                        | "orbitbar"
+                )
+            {
                 continue;
             }
-            let k = if process == "applicationframehost" {
+            let k = if manager {
+                key("OrbitBar.TaskManager")
+            } else if process == "applicationframehost" {
                 key(&format!("{process}:{title}"))
             } else {
                 key(&process)
@@ -295,7 +300,12 @@ pub fn collect_for_process(
                     groups.push(Group {
                         pin: Pin {
                             key: k,
-                            name,
+                            name: if manager {
+                                "작업 관리자".into()
+                            } else {
+                                name
+                            },
+                            arguments: manager.then(|| crate::manager::ARG.into()),
                             process,
                             target: p.clone(),
                             app_id,
@@ -590,7 +600,7 @@ pub fn confirm(text: &str) -> bool {
         ) == IDYES
     }
 }
-fn protected(p: &str) -> bool {
+pub(crate) fn protected(p: &str) -> bool {
     matches!(
         stem(p).to_lowercase().as_str(),
         "explorer"

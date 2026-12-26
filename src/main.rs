@@ -2,6 +2,7 @@
 mod agenda;
 mod app;
 mod dock;
+mod manager;
 mod metrics;
 mod native;
 mod net;
@@ -62,6 +63,7 @@ fn run() -> anyhow::Result<()> {
                 std::process::exit(1);
             }
         }
+        Some(manager::ARG) => manager::run()?,
         Some("--guard") => unsafe { native::guard(args[2].parse()?) },
         Some("--probe") => probe::check(std::path::Path::new(&args[2]))?,
         Some("--render") => {
@@ -71,6 +73,7 @@ fn run() -> anyhow::Result<()> {
             probe::renders(tmp.path(), std::path::Path::new(&args[2]))?;
         }
         Some("--quit") => unsafe {
+            manager::close();
             use windows_sys::Win32::UI::WindowsAndMessaging::*;
             let h = FindWindowW(
                 wide(native::CLASS).as_ptr(),
