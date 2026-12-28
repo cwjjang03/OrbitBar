@@ -21,8 +21,17 @@ pub fn save(path: impl AsRef<Path>, obj: &impl Serialize) -> Result<()> {
     let p = path.as_ref();
     let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, serde_json::to_vec(obj)?)?;
-    fs::rename(tmp, p)?;
+    if let Err(err) = fs::rename(&tmp, p) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
+}
+
+// Readers on Windows may briefly deny replacement of status.json. Leave the
+// last complete snapshot in place and let the next tick publish the new one.
+pub fn publish_status(dir: &Path, snapshot: &Value) {
+    let _ = save(dir.join("status.json"), snapshot);
 }
 fn chrome(b: &[u8]) -> Option<String> {
     match b.split_first()? {
@@ -152,6 +161,32 @@ pub fn migrate(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn locked_status_preserves_last_snapshot_and_recovers() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.json");
+        let publish = |at: u64| publish_status(dir.path(), &serde_json::json!({"at":at}));
+        publish(1);
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        // The reader intentionally omits FILE_SHARE_DELETE. Other saves must
+        // still report a failed commit, but status updates are best effort.
+        assert!(save(&path, &false).is_err());
+        publish(2);
+        publish(3);
+        assert_eq!(get::<Value>(&path).unwrap()["at"], 1);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        drop(reader);
+        publish(4);
+        assert_eq!(get::<Value>(&path).unwrap()["at"], 4);
+    }
+
     #[test]
     fn encoding() {
         assert_eq!(chrome(&[0, 0x5c, 0xd5]).unwrap(), "한");

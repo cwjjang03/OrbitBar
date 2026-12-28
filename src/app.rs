@@ -1278,7 +1278,7 @@ impl App {
         self.dirty = false;
         Ok(())
     }
-    unsafe fn health(&self) -> Result<()> {
+    unsafe fn health(&self) {
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as _,
             ..Default::default()
@@ -1295,8 +1295,8 @@ impl App {
         } else {
             self.px(TOP_HEIGHT)
         };
-        store::save(
-            self.dir.join("status.json"),
+        store::publish_status(
+            &self.dir,
             &serde_json::json!({"pid":std::process::id(),"at":now(),"top":self.top.visible,"topHeight":top_height,"workTop":info.rcWork.top,"workBottom":info.rcWork.bottom,"screenBottom":self.screen.bottom,"dock":self.dock.visible,"dockWidth":self.dock_rect().w,"dockTransparency":self.m.dock_settings.transparency,"full":self.m.full,"start":self.m.start,"keyboard":self.m.keyboard.is_some(),"hotkey":self.hotkey,"taskbarHidden":self.m.dock_settings.hide_taskbar,"taskbarWatcher":self.taskbars.watching(),"taskbarsVisible":native::taskbars().into_iter().filter(|&h|IsWindowVisible(h)!=0).count(),"panel":format!("{:?}",self.m.panel),"thumbnails":self.pop.thumb_count(),"tray":self.m.tray.len(),"pins":self.m.pins.len(),"apps":self.m.groups.len(),"icons":self.m.icons.len(),"sensors":s.map(|s|s.values.map(|v|v.is_some())),"audio":!self.m.audio.name.is_empty(),"network":n.status(now()).0,"pingTarget":net::TARGET,"pingMs":n.latency(now()),"networkHistory":n.events.len(),"probes":n.probes,"precise":n.precise(now()),"historyRevision":n.revision,"samples":self.m.data.samples.len(),"calendarConnected":self.m.agenda.count>0,"jumpItems":self.m.jumps.len()}),
         )
     }
@@ -1393,7 +1393,7 @@ impl App {
             }
             if t >= self.health_at {
                 self.health_at = t + 1000;
-                self.health()?;
+                self.health();
             }
         }
         Ok(())
